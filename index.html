@@ -139,7 +139,7 @@ header{display:flex;justify-content:space-between;align-items:center}
     <div>mic <b id="dMic">–</b></div><div>rate <b id="dRate">–</b></div>
     <div>Hz <b id="dHz">–</b></div><div>note <b id="dNote">–</b></div>
     <div>cents <b id="dCents">–</b></div><div>clarity <b id="dClar">–</b></div>
-    <div>rms <b id="dRms">–</b></div><div>stable <b id="dStable">–</b></div>
+    <div>rms <b id="dRms">–</b></div><div>gate <b id="dGate">–</b></div><div>noise <b id="dNoise">–</b></div><div>stable <b id="dStable">–</b></div>
     <div>armed <b id="dArmed">–</b></div><div>target <b id="dTarget">–</b></div>
     <div>fps <b id="dFps">–</b></div><div>busy <b id="dBusy">–</b></div>
   </div>
@@ -173,11 +173,11 @@ const NS = "http://www.w3.org/2000/svg";
 const $ = id => document.getElementById(id);
 
 /* ---------- settings ---------- */
-const DEF = { method:"yin", yinThr:0.15, rmsGate:0.01, stable:4, minHz:60, maxHz:1500, a4:440, tol:50,
+const DEF = { method:"yin", yinThr:0.2, yinMax:0.45, autoGate:true, gateX:2.5, rmsGate:0.002, stable:4, minHz:60, maxHz:1500, a4:440, tol:50,
   auto:true, delay:900, chordDb:18, chordMs:1800, phraseLen:4, tLo:"A3", tHi:"C6", bLo:"E2", bHi:"C4", speed:1 };
 let cfg = { ...DEF };
-try { Object.assign(cfg, JSON.parse(localStorage.getItem("pl-cfg") || "{}")); } catch (e) {}
-const saveCfg = () => { try { localStorage.setItem("pl-cfg", JSON.stringify(cfg)); } catch (e) {} };
+try { Object.assign(cfg, JSON.parse(localStorage.getItem("pl-cfg-2") || "{}")); } catch (e) {}
+const saveCfg = () => { try { localStorage.setItem("pl-cfg-2", JSON.stringify(cfg)); } catch (e) {} };
 
 /* All animations run through one speed setting (base: 20% faster than written). */
 const _animate = Element.prototype.animate;
@@ -411,7 +411,7 @@ function judgeChord(ok, present, sim = false) {
 
 /* ---------- listening ---------- */
 let ctx = null, an = null, stream = null, tbuf, fbuf, yinBuf, loopOn = false;
-const live = { hz: -1, m: null, cents: 0, clar: 0, rms: 0, stM: null, stN: 0, quiet: 0, lastM: null, armed: true, chN: 0, loud: 0, present: [], db: [], floor: 0 };
+const live = { noise: 0, gate: 0.002, noPitch: 0, hz: -1, m: null, cents: 0, clar: 0, rms: 0, stM: null, stN: 0, quiet: 0, lastM: null, armed: true, chN: 0, loud: 0, present: [], db: [], floor: 0 };
 function arm(clearLast) { live.armed = true; live.chN = 0; live.loud = 0; if (clearLast === "all") live.lastM = null; }
 
 async function startMic() {
@@ -437,8 +437,12 @@ function yin(b, sr) {
   }
   let tau = -1;
   for (let t = minT; t <= maxT; t++) if (d[t] < cfg.yinThr) { while (t + 1 <= maxT && d[t + 1] < d[t]) t++; tau = t; break; }
-  if (tau < 0) { let mn = 1; for (let t = minT; t <= maxT; t++) mn = Math.min(mn, d[t]); return { hz: -1, clarity: 1 - mn }; }
-  const a = d[tau - 1], c = d[tau], e = tau + 1 <= maxT ? d[tau + 1] : c, den = 2 * (a - 2 * c + e);
+  if (tau < 0) {
+    let mn = 1, mt = -1; for (let t = minT; t <= maxT; t++) if (d[t] < mn) { mn = d[t]; mt = t; }
+    if (mt < 0 || mn > cfg.yinMax) return { hz: -1, clarity: 1 - mn };
+    tau = mt;
+  }
+  const a = d[Math.max(1, tau - 1)], c = d[tau], e = tau + 1 <= maxT ? d[tau + 1] : c, den = 2 * (a - 2 * c + e);
   const shift = den ? (a - e) / den : 0;
   return { hz: sr / (tau + shift), clarity: 1 - c };
 }
@@ -472,20 +476,26 @@ function loop(now) {
   an.getFloatTimeDomainData(tbuf);
   const b = tbuf.subarray(tbuf.length - 2048);
   let rms = 0; for (let i = 0; i < b.length; i++) rms += b[i] * b[i]; rms = Math.sqrt(rms / b.length);
-  live.rms = rms; $("lvl").style.width = Math.min(100, rms / Math.max(cfg.rmsGate, 1e-4) * 25) + "%";
+  live.rms = rms;
+  // Noise floor follows quiet sound quickly and loud sound slowly; the gate sits a little above it.
+  live.noise = live.noise ? (rms < live.noise ? live.noise * 0.9 + rms * 0.1 : live.noise * 0.998 + rms * 0.002) : rms;
+  const gate = live.gate = cfg.autoGate ? Math.max(cfg.rmsGate, live.noise * cfg.gateX) : cfg.rmsGate;
+  const lv = $("lvl"); lv.style.width = Math.min(100, rms / gate * 25) + "%"; lv.style.background = rms >= gate ? "#0d0d0d" : "#b5b5b0";
   let hz = -1, clar = 0;
-  if (rms >= cfg.rmsGate) { const r = cfg.method === "yin" ? yin(b, ctx.sampleRate) : acf(b, ctx.sampleRate); hz = r.hz; clar = r.clarity; }
+  if (rms >= gate) { const r = cfg.method === "yin" ? yin(b, ctx.sampleRate) : acf(b, ctx.sampleRate); hz = r.hz; clar = r.clarity; }
   let m = null, cents = 0;
   if (hz >= cfg.minHz && hz <= cfg.maxHz) { const mf = 69 + 12 * Math.log2(hz / cfg.a4); m = Math.round(mf); cents = (mf - m) * 100; }
   live.hz = hz; live.m = m; live.cents = cents; live.clar = clar;
   if (m !== null && m === live.stM) live.stN++; else { live.stM = m; live.stN = m === null ? 0 : 1; }
 
   // Silence re-arms: the same key can then count again.
-  if (rms < cfg.rmsGate) { if (++live.quiet >= 4) { live.lastM = null; live.armed = true; live.loud = 0; live.chN = 0; } } else live.quiet = 0;
+  if (rms < gate) { if (++live.quiet >= 4) { live.lastM = null; live.armed = true; live.loud = 0; live.chN = 0; } } else live.quiet = 0;
 
+  if (rms >= gate && m === null) live.noPitch += dt; else live.noPitch = 0;
+  if (task && started && !busy && task.kind !== "chord" && live.noPitch > 1200 && $("chip").textContent !== "No clear note heard") { setChip("", "No clear note heard"); }
   if (task && started && !busy) {
     if (task.kind === "chord") {
-      if (rms >= cfg.rmsGate) {
+      if (rms >= gate) {
         const pres = chordPresence(targetMidis()); live.present = pres;
         const chips = $("chips").children;
         pres.forEach((p, i) => { if (chips[i]) chips[i].className = "chip" + (p ? " ok" : ""); });
@@ -522,7 +532,10 @@ const FIELDS = [
   ["Detection"],
   { k: "method", label: "method", type: "select", options: ["yin", "acf"] },
   { k: "yinThr", label: "YIN threshold", type: "range", min: .03, max: .5, step: .01 },
-  { k: "rmsGate", label: "loudness gate", type: "range", min: .001, max: .1, step: .001 },
+  { k: "yinMax", label: "YIN fallback max", type: "range", min: .1, max: .9, step: .01 },
+  { k: "autoGate", label: "auto loudness gate", type: "check" },
+  { k: "gateX", label: "gate × noise", type: "range", min: 1.2, max: 8, step: .1 },
+  { k: "rmsGate", label: "min/fixed gate", type: "range", min: .0005, max: .05, step: .0005 },
   { k: "stable", label: "stable frames", type: "range", min: 1, max: 20, step: 1 },
   { k: "tol", label: "cents allowed", type: "range", min: 5, max: 50, step: 1 },
   { k: "minHz", label: "min Hz", type: "range", min: 30, max: 200, step: 1 },
@@ -563,7 +576,7 @@ function devFrame() {
   $("dNote").textContent = live.m !== null ? midiName(live.m) : "–";
   $("dCents").textContent = live.m !== null ? (live.cents > 0 ? "+" : "") + live.cents.toFixed(0) : "–";
   $("dClar").textContent = live.clar.toFixed(2);
-  $("dRms").textContent = live.rms.toFixed(4);
+  $("dRms").textContent = live.rms.toFixed(4); $("dGate").textContent = live.gate.toFixed(4); $("dNoise").textContent = live.noise.toFixed(4);
   $("dStable").textContent = live.stN;
   $("dArmed").textContent = live.armed + (live.lastM !== null ? " (holding " + midiName(live.lastM) + ")" : "");
   $("dTarget").textContent = targetMidis().map(m => midiName(m) + " " + hzOf(m).toFixed(0) + "Hz").join(", ") || "–";
