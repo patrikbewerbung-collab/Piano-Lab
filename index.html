@@ -94,10 +94,11 @@ header{display:flex;justify-content:space-between;align-items:center}
     <svg id="titleStaff" viewBox="0 -40 900 290" width="420" height="136" role="img" aria-label="A treble staff with one note"></svg>
     <h1>piano lab</h1>
     <p>A note appears. Play it on your piano. The app listens and tells you if you got it right.</p>
+    <button id="midi" class="mic">Use MIDI keyboard</button>
     <button class="primary" id="start">Start practising</button>
     <div class="err" id="startErr" hidden></div>
   </main>
-  <footer><span>Swipe up or tap Start</span><span aria-hidden="true">·</span><span>Needs your microphone and a piano</span><span aria-hidden="true">·</span><span>Everything stays on this device</span></footer>
+  <footer><span>Swipe up or tap Start</span><span aria-hidden="true">·</span><span>Microphone or MIDI</span><span aria-hidden="true">·</span><span>Everything stays on this device</span></footer>
 </section>
 
 <!-- ======== Practice screen ======== -->
@@ -148,7 +149,7 @@ header{display:flex;justify-content:space-between;align-items:center}
     <div>cents <b id="dCents">–</b></div><div>clarity <b id="dClar">–</b></div>
     <div>rms <b id="dRms">–</b></div><div>gate <b id="dGate">–</b></div><div>noise <b id="dNoise">–</b></div><div>stable <b id="dStable">–</b></div>
     <div>armed <b id="dArmed">–</b></div><div>target <b id="dTarget">–</b></div>
-    <div>candidate <b id="dCand">–</b></div><div>fingerprint <b id="dFp">–</b></div><div>votes <b id="dVotes">–</b></div><div>fps <b id="dFps">–</b></div><div>busy <b id="dBusy">–</b></div>
+    <div>candidate <b id="dCand">–</b></div><div>fingerprint <b id="dFp">–</b></div><div>votes <b id="dVotes">–</b></div><div>hops/s <b id="dFps">–</b></div><div>busy <b id="dBusy">–</b></div>
   </div>
   <div class="cbar" style="margin:10px 0 4px"><i id="dCbar"></i></div>
   <div style="color:#777">cents: −50 … 0 … +50</div>
@@ -197,17 +198,23 @@ const $ = id => document.getElementById(id);
 const DEF = {
   method: "mpm", clarity: 0.8, mpmK: 0.9, yinThr: 0.15,
   autoGate: true, gateX: 2.5, rmsGate: 0.002,
-  voteN: 10, voteK: 6, onsetX: 1.8, skip: 3, assist: true, assistMin: 0.85,
-  useFp: true, fpMin: 0.3, fpMargin: 1.5, learn: true,
+  voteN: 5, voteK: 3, onsetX: 1.65, skip: 2, learn: false,
   tol: 50, minHz: 60, maxHz: 1500, a4: 440,
-  chordDb: 18, chordMs: 1800,
-  auto: true, gap: 350, phraseLen: 4, type: "quarter",
+  chordDb: 18, chordMs: 600,
+  auto: true, gap: 80, phraseLen: 4, type: "quarter",
   sound: true, vol: 1, ripple: true, speed: 1,
   tLo: "A3", tHi: "C6", bLo: "E2", bHi: "C4"
 };
 let cfg = { ...DEF };
-try { Object.assign(cfg, JSON.parse(localStorage.getItem("pl-cfg-3") || "{}")); } catch (e) {}
-const saveCfg = () => { try { localStorage.setItem("pl-cfg-3", JSON.stringify(cfg)); } catch (e) {} };
+try {
+  const saved = JSON.parse(localStorage.getItem("pl-cfg-4") || "null");
+  const old = JSON.parse(localStorage.getItem("pl-cfg-3") || "{}");
+  for (const k in DEF) {
+    if (saved && k in saved) cfg[k] = saved[k];
+    else if (k in old && !["voteN","voteK","skip","learn","onsetX","chordMs","gap"].includes(k)) cfg[k] = old[k];
+  }
+} catch {}
+const saveCfg = () => { try { localStorage.setItem("pl-cfg-4", JSON.stringify(cfg)); } catch {} };
 
 const _animate = Element.prototype.animate;
 Element.prototype.animate = function (kf, o) {
@@ -265,8 +272,8 @@ function swoosh(dur = .65, rev = false) {
 }
 const sfx = {
   clef() { tone(170, 65, 0, .2, "sine", .45); tone(700, 1600, 0, .06, "sine", .15); mute(400); },
-  right() { tone(400, 1200, 0, .08, "sine", .35); tone(1568, 0, .07, .6, "triangle", .18); mute(800); },
-  wrong() { tone(300, 110, 0, .3, "sine", .4); mute(500); }
+  right() { if (midiPort) tone(880, 1200, 0, .08, "sine", .2); },
+  wrong() { if (midiPort) tone(300, 110, 0, .12, "sine", .2); }
 };
 
 /* ---------- staff: lines are paths so they can ripple ---------- */
@@ -393,14 +400,15 @@ async function pullStem(n) {
 }
 // Right: blue, the staff ripples, a squash, then (when leaving) the stem pulls into the head.
 async function celebrate(n) {
-  setFill(n, "url(#gBlue)"); ripple(n.x, n.y);
+  n.feedback = null; setFill(n, "url(#gBlue)"); ripple(n.x, n.y);
   await anim(n.pop, [{ transform: "scale(1)" }, { transform: "scale(1.18,.85)", offset: .5 }, { transform: "scale(1)" }], { duration: 180, easing: "ease-out" });
 }
 // Wrong: red, a squashy shake, back to black.
 async function shake(n, back) {
+  const id = n.feedback = Symbol();
   setFill(n, "url(#gRed)");
-  await anim(n.pop, SHAKE, { duration: 480, easing: "ease-out" });
-  await sleep(300); setFill(n, back);
+  await anim(n.pop, SHAKE, { duration: 230, easing: "ease-out" });
+  if (n.feedback === id) setFill(n, back);
 }
 
 /* ---------- state ---------- */
@@ -450,11 +458,11 @@ function paintPhrase() {
   });
 }
 async function showTask() {
-  shown = [];
+  resetAttempt(); shown = [];
   if (task.kind === "chord") shown.push(makeChord(task.notes, 480, st()));
   else { const type = pickType(); task.notes.forEach((d, i) => shown.push(makeNote(d, task.kind === "phrase" ? phraseX(i, task.notes.length) : 480, st(), type))); }
   paintPhrase(); resetResult(); updateLabels();
-  await Promise.all(shown.map((n, i) => showNote(n, i * 90)));
+  shown.forEach((n, i) => void showNote(n, i * 35));
 }
 async function hideTask() {
   marks.forEach(m => m.remove()); marks = [];
@@ -481,71 +489,126 @@ const LOG = [];
 function log(e) { LOG.push(e); if (LOG.length > 500) LOG.shift(); renderLog(); }
 function onRight() {
   S.right++; score(); sfx.right();
-  if (task.kind === "phrase") {
-    const n = shown[task.idx]; task.idx++;
-    const done = task.idx >= task.notes.length;
-    setChip("ok", done ? "Phrase done" : `Right · note ${task.idx + 1} of ${task.notes.length}`);
-    lock(async () => {
-      paintPhrase(); await celebrate(n);
-      if (!done || !cfg.auto) return;
-      await sleep(300);
-      marks.forEach(m => m.remove()); marks = [];
-      await Promise.all(shown.map(async (m, i) => { await sleep(i * 90); await pullStem(m); await exitNote(m); }));
-      shown = []; await sleep(cfg.gap); task = newTask(); await showTask();
-    });
-  } else {
-    setChip("ok", "Right");
-    lock(async () => {
-      const n = shown[0]; await celebrate(n);
-      if (!cfg.auto) return;
-      await pullStem(n); await exitNote(n); shown = [];
-      await sleep(cfg.gap); task = newTask(); await showTask();
-    });
-  }
+  const phrase = task.kind === "phrase", n = shown[phrase ? task.idx : 0];
+  if (phrase) { task.idx++; paintPhrase(); }
+  const done = !phrase || task.idx >= task.notes.length;
+  setChip("ok", !done ? "Right · note " + (task.idx+1) + " of " + task.notes.length : phrase ? "Phrase done" : "Right");
+  const feedback = celebrate(n);
+  resetAttempt();
+  if (!done || !cfg.auto) return;
+  lock(async () => {
+    await sleep(cfg.gap);
+    marks.forEach(m => m.remove()); marks = [];
+    const old = shown;
+    old.forEach(x => { x.g.style.opacity = ".25"; });
+    void feedback.then(() => Promise.all(old.map(exit => exitNote(exit))));
+    task = newTask(); await showTask();
+  });
 }
 function onWrong(text) {
   S.wrong++; score(); sfx.wrong(); setChip("bad", text);
   const n = task.kind === "phrase" ? shown[task.idx] : shown[0];
-  if (n) lock(() => shake(n, INK));
+  if (n) void shake(n, INK);
 }
 function judgeNote(m, info) {
   if (!task || busy || task.kind === "chord" || (task.kind === "phrase" && task.idx >= task.notes.length)) return;
   const target = targetMidis()[0], right = m === target && Math.abs(info.cents) <= cfg.tol;
   setHeard(midiName(m));
-  log({ t: new Date(), mode: task.kind, clef: S.clef, target: midiName(target), heard: midiName(m), method: cfg.method, rms: live.rms, ...info, ok: right });
+  log({ t: new Date(), mode: task.kind, clef: S.clef, target: midiName(target), heard: midiName(m), method: midiPort ? "MIDI" : cfg.method, rms: live.rms, ...info, ok: right });
   right ? onRight() : onWrong("Try again");
 }
-function judgeChord(ok, present, sim = false) {
+function judgeChord(ok, present, sim = false, extra = []) {
   if (!task || busy || task.kind !== "chord") return;
   const names = task.notes.map(d => midiName(midiOfD(d)));
-  log({ t: new Date(), mode: "chord", clef: S.clef, target: names.join(" "), heard: names.filter((_, i) => present[i]).join(" ") || "–", hz: NaN, cents: NaN, clar: NaN, rms: live.rms, how: sim ? "sim" : "spectrum", method: "spectrum", ok });
-  if (ok) onRight(); else onWrong("Missing " + names.filter((_, i) => !present[i]).join(", "));
+  log({ t: new Date(), mode: "chord", clef: S.clef, target: names.join(" "), heard: names.filter((_, i) => present[i]).concat(extra.map(midiName)).join(" ") || "–", hz: NaN, cents: NaN, clar: NaN, rms: live.rms, how: sim ? "sim" : midiPort ? "MIDI" : "spectrum", method: midiPort ? "MIDI" : "spectrum", ok });
+  if (ok) onRight(); else onWrong(extra.length ? "Extra " + extra.map(midiName).join(" ") : "Missing " + names.filter((_, i) => !present[i]).join(", "));
   $("chip").hidden = false;
 }
 
 /* ---------- listening ---------- */
-let an = null, stream = null, tbuf, fbuf, xb, nsdf, loopOn = false;
+let an = null, stream = null, tbuf, fbuf, xb, nsdf, capture = null, source = null, timer = null, moduleReady = null;
 const live = { noise: 0, gate: .002, rms: 0, rSlow: 0, skip: 0, muteUntil: 0, votes: [], cand: null, candC: 0, candN: 0,
-  hz: -1, m: null, cents: 0, clar: 0, lastM: null, quiet: 0, armed: true, chN: 0, loud: 0, present: [], db: [], floor: 0, noPitch: 0, sr2: 24000, hook: null, fpv: [], fpT: 0, fpC: 0, band: 1e-12, bin: 5.86 };
-function mute(ms) { live.muteUntil = Math.max(live.muteUntil, performance.now() + ms); live.votes = []; }
+  hz: -1, m: null, cents: 0, clar: 0, lastM: null, quiet: 0, armed: true, chN: 0, loud: 0, present: [], db: [], floor: 0, noPitch: 0, sr2: 24000, hook: null, fpT: 0, fpC: 0, band: 1e-12, bin: 5.86 };
+function mute(ms) { live.muteUntil = Math.max(live.muteUntil, performance.now() + ms); resetAttempt(); }
 
 async function startMic() {
+  if (source || midiPort) return;
   ac(); const resume = ctx.resume();
   stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
   await resume;
   const src = ctx.createMediaStreamSource(stream);
-  an = ctx.createAnalyser(); an.fftSize = 8192; an.smoothingTimeConstant = 0.3; src.connect(an);
+  an = ctx.createAnalyser(); an.fftSize = 8192; an.smoothingTimeConstant = 0; src.connect(an);
   tbuf = new Float32Array(an.fftSize); fbuf = new Float32Array(an.frequencyBinCount);
   xb = new Float32Array(2048); nsdf = new Float32Array(1024); live.sr2 = ctx.sampleRate / 2;
   $("micText").textContent = "Listening"; $("dMic").textContent = "on"; $("dRate").textContent = ctx.sampleRate;
-  if (!loopOn) { loopOn = true; requestAnimationFrame(loop); }
+  source = src;
+  Object.assign(live, {noise:0, rSlow:0, quiet:4, lastM:null, muteUntil:0});
+  resetAttempt();
+  // Capture 12 ms of mono PCM per message. The output remains silent.
+  try {
+    if (!ctx.audioWorklet) throw Error("No worklet");
+    if (!moduleReady) {
+      const url = URL.createObjectURL(new Blob([`
+        class PianoTap extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            this.buf = new Float32Array(Math.round(sampleRate * .012));
+            this.n = 0;
+          }
+          process(inputs) {
+            const x = inputs[0][0];
+            if (x) for (let i=0; i<x.length; i++) {
+              this.buf[this.n++] = x[i];
+              if (this.n === this.buf.length) {
+                this.port.postMessage({samples:this.buf, end:(currentFrame+i+1)/sampleRate});
+                this.n = 0;
+              }
+            }
+            return true;
+          }
+        }
+        registerProcessor("piano-tap", PianoTap);
+      `], {type:"text/javascript"}));
+      moduleReady = ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+    }
+    await moduleReady;
+    if (source !== src) return;
+    const tap = capture = new AudioWorkletNode(ctx,"piano-tap",{channelCount:1,channelCountMode:"explicit"});
+    tap.port.onmessage = ({data:{samples,end}}) => {
+      if (capture !== tap || ctx.currentTime - end > .15) return;
+      tbuf.copyWithin(0,samples.length);
+      tbuf.set(samples,tbuf.length-samples.length);
+      analyse(end*1000);
+    };
+    src.connect(tap); tap.connect(ctx.destination);
+    $("dMic").textContent = "worklet";
+  } catch {
+    if (source !== src) return;
+    let previous = -1;
+    timer = setInterval(() => {
+      const now = ctx.currentTime*1000;
+      if (now-previous < 10) return;
+      previous = now;
+      an.getFloatTimeDomainData(tbuf);
+      analyse(now);
+    },12);
+    $("dMic").textContent = "timer";
+  }
 }
-function stopMic() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; an = null; }
+function stopMic() {
+  clearInterval(timer);
+  if (capture) { capture.port.onmessage = null; capture.port.close(); capture.disconnect(); }
+  if (source) source.disconnect();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  capture = source = stream = an = null;
+  resetAttempt();
+}
+
 
 // Halve the sample rate (average pairs) and remove the DC offset: 4x less work, same accuracy for piano pitches.
 function prep() {
   const raw = tbuf.subarray(tbuf.length - 4096); let mean = 0;
-  for (let i = 0; i < 2048; i++) { xb[i] = (raw[2 * i] + raw[2 * i + 1]) * .5; mean += xb[i]; }
+  for (let i = 0; i < 2048; i++) { xb[i] = (raw[4095 - 2 * i] + raw[4094 - 2 * i]) * .5; mean += xb[i]; }
   mean /= 2048; for (let i = 0; i < 2048; i++) xb[i] -= mean;
 }
 // McLeod pitch method: normalised autocorrelation, then the FIRST peak that is nearly as high as the highest.
@@ -619,104 +682,155 @@ function peakNear(f) {
   if (bi < 1) return -1; const a = fbuf[bi - 1], b = fbuf[bi], c = fbuf[bi + 1], den = a - 2 * b + c;
   return (bi + (den ? .5 * (a - c) / den : 0)) * bin;
 }
-function chordPresence(midis) {
+// Match measured peaks to keys before comparing them with a chord.
+// Suppress weaker upper partials of lower notes, especially the third harmonic.
+function chordKeys() {
   an.getFloatFrequencyData(fbuf);
-  const bin = ctx.sampleRate / an.fftSize, b0 = Math.floor(60 / bin), b1 = Math.ceil(2000 / bin);
-  const sl = Array.from(fbuf.subarray(b0, b1)).filter(isFinite).sort((a, b) => a - b);
-  live.floor = sl.length ? sl[sl.length >> 1] : -100;
-  const peak = f => { const lo = Math.floor(f * .977 / bin), hi = Math.ceil(f * 1.024 / bin); let m = -Infinity; for (let i = lo; i <= hi && i < fbuf.length; i++) m = Math.max(m, fbuf[i]); return m; };
-  live.db = midis.map(m => { const f = profHz(m); return Math.max(peak(f), peak(2 * f) - 6) - live.floor; });
-  return live.db.map(v => v >= cfg.chordDb);
+  const bin = ctx.sampleRate / an.fftSize;
+  const levels = Array.from(fbuf.slice(Math.ceil(60/bin), Math.ceil(2000/bin))).filter(Number.isFinite).sort((a,b)=>a-b);
+  if (!levels.length) return [];
+  live.floor = levels[levels.length >> 1];
+  const limit = Math.max(live.floor + cfg.chordDb, levels.at(-1)-27);
+  const keys = new Map();
+  for (let i=Math.max(2,Math.floor(cfg.minHz/bin)); i<=Math.ceil(cfg.maxHz/bin); i++) {
+    const a=fbuf[i-1], b=fbuf[i], c=fbuf[i+1];
+    if (!(b>=limit && b>a && b>=c)) continue;
+    const shift = .5*(a-c)/(a-2*b+c);
+    const hz = (i+(Number.isFinite(shift)?shift:0))*bin;
+    const {m,cents} = nearestNote(hz);
+    if (Math.abs(cents)>45 || hz<cfg.minHz || hz>cfg.maxHz) continue;
+    const partial = [...keys].some(([low,db])=>{
+      const ratio = hz/profHz(low), k=Math.round(ratio);
+      return k>=2 && Math.abs(1200*Math.log2(ratio/k))<35 && b<db-3;
+    });
+    if (!partial) keys.set(m,b);
+  }
+  live.db = targetMidis().map(m=>(keys.get(m)??live.floor)-live.floor);
+  return [...keys.keys()];
+}
+function compareChord(keys) {
+  const targets=targetMidis(), present=targets.map(m=>keys.includes(m));
+  const extra=keys.filter(m=>!targets.includes(m));
+  live.present=present;
+  present.forEach((v,i)=>{ const el=$("chips").children[i]; if(el) el.className="chip"+(v?" ok":""); });
+  if(keys.length) setHeard(keys.map(midiName).join(" "));
+  return {present,extra,ok:present.every(Boolean)&&!extra.length};
 }
 
-let lastT = performance.now(), fpsN = 0, fpsT = 0, frame = 0;
-function loop(now) {
-  requestAnimationFrame(loop);
-  const dt = Math.min(100, now - lastT); lastT = now; fpsN++; fpsT += dt; frame++;
-  if (fpsT > 1000) { $("dFps").textContent = fpsN; fpsN = 0; fpsT = 0; }
-  if (!an) return;
-  an.getFloatTimeDomainData(tbuf);
-  // loudness of the newest ~20 ms
-  let rms = 0; for (let i = tbuf.length - 1024; i < tbuf.length; i++) rms += tbuf[i] * tbuf[i]; rms = Math.sqrt(rms / 1024);
-  live.rms = rms;
-  live.noise = live.noise ? (rms < live.noise ? live.noise * .9 + rms * .1 : live.noise * .998 + rms * .002) : rms;
-  const gate = live.gate = cfg.autoGate ? Math.max(cfg.rmsGate, live.noise * cfg.gateX) : cfg.rmsGate;
-  const lv = $("lvl"); lv.style.width = Math.min(100, rms / gate * 25) + "%"; lv.style.background = rms >= gate ? "#0d0d0d" : "#b5b5b0";
-
-  // A new key press (sudden jump in loudness): forget old readings and skip the noisy hammer attack.
-  const onset = rms >= gate && rms > live.rSlow * cfg.onsetX;
-  if (onset) { live.votes = []; live.fpv = []; live.skip = cfg.skip | 0; }
-  live.rSlow = live.rSlow * .7 + rms * .3;
-  if (rms < gate) { if (++live.quiet >= 4) { live.lastM = null; live.armed = true; live.loud = 0; live.chN = 0; live.votes = []; live.fpv = []; } } else live.quiet = 0;
-
-  const muted = now < live.muteUntil;
-  const judging = task && started && !busy && !muted && !live.hook;
-  const single = judging && task.kind !== "chord" && task.idx < task.notes.length;
-  let hz = -1, clar = 0, raw = -1, m = null, cents = 0;
-  live.fpT = live.fpC = 0;
-  if (!muted && rms >= gate) {
-    if (live.skip > 0) live.skip--;
+let attack=-Infinity, lastTick=-Infinity, fluxAt=-Infinity, lastScore=-Infinity;
+let lastUI=0, rateStart=0, hops=0;
+function resetAttempt() {
+  live.votes.length=0;
+  Object.assign(live,{cand:null,candN:0,chN:0,loud:0,noPitch:0,skip:0,fpT:0,fpC:0});
+}
+// Positive spectral flux over a 24 ms Hann window, independent of the target.
+const bands=new Float32Array(24);
+let windowWeights;
+function flux(rate) {
+  const n=Math.min(tbuf.length,Math.round(.024*rate));
+  if (!windowWeights || windowWeights.length!==n)
+    windowWeights=Float32Array.from({length:n},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/(n-1)));
+  let rise=0,total=0;
+  for(let j=0;j<bands.length;j++){
+    const coeff=2*Math.cos(2*Math.PI*100*2**(j/4)/rate);
+    let p=0,q=0;
+    for(let i=0;i<n;i++){
+      const v=tbuf[tbuf.length-n+i]*windowWeights[i]+coeff*p-q;
+      q=p; p=v;
+    }
+    const mag=Math.sqrt(Math.max(0,p*p+q*q-coeff*p*q));
+    rise+=Math.max(0,mag-bands[j]); total+=mag; bands[j]=mag;
+  }
+  return rise/(total+1e-8);
+}
+function analyse(now) {
+  const dt=Math.min(60,now-lastTick);
+  if(now-lastTick>150) { resetAttempt(); bands.fill(0); live.quiet=4; live.lastM=null; }
+  lastTick=now;
+  hops++;
+  if(now-rateStart>=1000){ $("dFps").textContent=Math.round(1000*hops/(now-rateStart)); rateStart=now; hops=0; }
+  let sum=0;
+  const count=Math.round(ctx.sampleRate*.018);
+  for(let i=tbuf.length-count;i<tbuf.length;i++) sum+=tbuf[i]**2;
+  const rms=live.rms=Math.sqrt(sum/count);
+  const gate=live.gate=cfg.autoGate?Math.max(cfg.rmsGate,live.noise*cfg.gateX):cfg.rmsGate;
+  const loud=rms>=gate;
+  if(!loud) live.noise+=.08*(rms-live.noise);
+  const change=loud?flux(ctx.sampleRate):0;
+  const jump=rms>live.rSlow*cfg.onsetX;
+  const onset=loud && (live.quiet>=3 || (now-attack>90 && (jump || change>.48)));
+  if(onset && (task?.kind!=="chord" || live.quiet>=3 || jump)){
+    resetAttempt(); attack=now; live.skip=cfg.skip;
+    if(jump || live.quiet>=3) live.lastM=null;
+    live.armed=true;
+  }
+  if(change>.25) fluxAt=now;
+  live.rSlow+=.28*(rms-live.rSlow);
+  if(loud) live.quiet=0;
+  else if(++live.quiet>=3) {
+    if(live.quiet===3 && readyForChordRelease() && live.loud>=48) {
+      judgeChord(false,live.present,false,live.extra || []);
+    }
+    live.lastM=null; live.armed=true; resetAttempt(); bands.fill(0);
+  }
+  if(now-lastUI>=40){
+    lastUI=now;
+    const lv=$("lvl"); lv.style.width=Math.min(100,rms/gate*25)+"%";
+    lv.style.background=loud?"#0d0d0d":"#b5b5b0";
+    if(devOpen) devFrame();
+  }
+  const muted=performance.now()<live.muteUntil;
+  const ready=task && started && !busy && !muted && !live.hook && !midiPort;
+  let hz=-1,clar=0,raw=-1,m=null,cents=0;
+  if(loud && !muted && (live.hook || task?.kind!=="chord")){
+    if(live.skip>0) live.skip--;
     else {
       prep();
-      const r = cfg.method === "yin" ? yin(live.sr2) : mpm(live.sr2);
-      hz = r.hz; clar = r.clarity; raw = r.raw || r.hz;
-      if (hz >= cfg.minHz && hz <= cfg.maxHz) { const k = nearestNote(hz); m = k.m; cents = k.cents; }
-      live.votes.push({ m, cents, hz, clar }); if (live.votes.length > cfg.voteN) live.votes.shift();
-      if (single && cfg.useFp) {
-        readSpectrum(); const t = targetMidis()[0];
-        live.fpT = fpScore(t); live.fpC = Math.max(...[-2, -1, 1, 2, -12, 12].map(o => fpScore(t + o)));
-        live.fpv.push(live.fpT >= cfg.fpMin && live.fpT >= cfg.fpMargin * live.fpC); if (live.fpv.length > cfg.voteN) live.fpv.shift();
-      }
+      const r=cfg.method==="yin"?yin(live.sr2):mpm(live.sr2);
+      hz=r.hz; raw=r.raw??hz; clar=r.clarity;
+      if(hz>=cfg.minHz && hz<=cfg.maxHz) ({m,cents}=nearestNote(hz));
     }
   }
-  live.hz = hz; live.m = m; live.cents = cents; live.clar = clar;
-  // Majority vote over the last readings
-  const tally = {}; let cand = null, cn = 0;
-  live.votes.forEach(v => { if (v.m !== null) { tally[v.m] = (tally[v.m] || 0) + 1; if (tally[v.m] > cn) { cn = tally[v.m]; cand = v.m; } } });
-  live.cand = cand; live.candN = cn;
-  if (cand !== null) { const cs = live.votes.filter(v => v.m === cand).map(v => v.cents).sort((a, b) => a - b); live.candC = cs[cs.length >> 1]; }
-  const fpN = live.fpv.filter(Boolean).length; live.fpN = fpN;
-  if (live.hook) live.hook({ rms, hz, clar, raw, m, cents, gate, onset });
-
-  if (rms >= gate && cand === null && fpN === 0 && !muted) live.noPitch += dt; else live.noPitch = 0;
-  if (judging && task.kind === "chord") {
-    if (rms >= gate) {
-      const pres = chordPresence(targetMidis()); live.present = pres;
-      const chips = $("chips").children; pres.forEach((p, i) => { if (chips[i]) chips[i].className = "chip" + (p ? " ok" : ""); });
-      const names = targetMidis().filter((_, i) => pres[i]).map(midiName);
-      if (names.length) setHeard(names.join(" "));
-      if (live.armed) {
-        live.chN = pres.every(Boolean) ? live.chN + 1 : 0; live.loud += dt;
-        if (live.chN >= Math.max(3, cfg.voteK / 2)) { live.armed = false; judgeChord(true, pres); }
-        else if (live.loud > cfg.chordMs) { live.armed = false; judgeChord(false, pres); }
-      }
+  Object.assign(live,{hz,m,cents,clar});
+  if(live.hook) live.hook({rms,hz,clar,raw,m,cents,gate,onset});
+  if(!ready){ resetAttempt(); if(m!==null) live.lastM=m; return; }
+  if(!loud) return;
+  if(task.kind==="chord"){
+    if(!live.armed || now-attack<100) return;
+    const {present,extra,ok}=compareChord(chordKeys());
+    live.extra=extra;
+    live.chN=ok?live.chN+dt:0; live.loud+=dt;
+    if(live.chN>=36 || live.loud>=cfg.chordMs){
+      live.armed=false; judgeChord(live.chN>=36,present,false,extra);
     }
-  } else if (single) {
-    if (live.noPitch > 1200 && $("chip").textContent !== "No clear note heard") {
-      setChip("", "No clear note heard");
-      log({ t: new Date(), mode: task.kind, clef: S.clef, target: midiName(targetMidis()[0]), heard: "none", method: cfg.method, rms: live.rms, hz: live.hz, cents: NaN, clar: live.clar, fp: live.fpT, how: "no clear note", ok: false });
-    }
-    const target = targetMidis()[0];
-    if (cand !== null && cn >= 3 && cand !== live.lastM) setHeard(midiName(cand));
-    const vs = cand !== null ? live.votes.filter(v => v.m === cand) : [];
-    const info = how => ({ hz: vs.length ? vs[vs.length - 1].hz : NaN, cents: cand === target ? live.candC : 0, clar: vs.length ? vs[vs.length - 1].clar : NaN, how, votes: cn + "/" + live.votes.length, fp: live.fpT });
-    if (target !== live.lastM) {
-      if (cand === target && cn >= cfg.voteK) { learn(target, vs); live.lastM = target; judgeNote(target, info("vote")); }
-      else if (cfg.useFp && fpN >= cfg.voteK) { live.lastM = target; judgeNote(target, { ...info("fingerprint"), cents: 0 }); }
-      else if (cand !== null && cand !== live.lastM && cn >= cfg.voteK && fpN < 2) {
-        let mm = cand, how = "vote";
-        // Detector disagrees but the sound is strongly periodic at the expected note (not used for octaves above it).
-        if (cfg.assist) {
-          const ratio = profHz(cand) / profHz(target), multiple = ratio > 1.8 && Math.abs(ratio - Math.round(ratio)) < .04;
-          if (!multiple && fitAt(profHz(target)) >= cfg.assistMin) { mm = target; how = "target check"; }
-        }
-        live.lastM = mm === target ? target : cand;
-        judgeNote(mm, info(how));
-      }
-    }
+    return;
   }
-  if (devOpen && frame % 3 === 0) devFrame();
+  if(task.idx>=task.notes.length || now-attack<cfg.skip*12) return;
+  live.votes.push({m,hz,cents,clar});
+  if(live.votes.length>cfg.voteN) live.votes.shift();
+  if(m===null){
+    live.noPitch+=dt;
+    if(live.noPitch>=900 && live.noPitch-dt<900) setChip("","No clear note heard");
+    return;
+  }
+  live.noPitch=0;
+  const vs=live.votes.filter(v=>v.m===m);
+  live.cand=m; live.candN=vs.length;
+  live.candC=vs.map(v=>v.cents).sort((a,b)=>a-b)[vs.length>>1];
+  if(vs.length<Math.min(cfg.voteK,cfg.voteN) || m===live.lastM || now-lastScore<70) return;
+  // A change without a distinct attack needs extra support to reject ringing tails.
+  if(live.lastM!==null && now-fluxAt>160 && vs.length<cfg.voteN) return;
+  live.lastM=m; lastScore=now;
+  if(devOpen){ readSpectrum(); live.fpT=fpScore(m); live.fpC=Math.max(fpScore(m-1),fpScore(m+1)); }
+  if(m===targetMidis()[0] && Math.abs(live.candC)<=cfg.tol && clar>=.9) learn(m,vs);
+  judgeNote(m,{hz,cents:live.candC,clar,how:"vote",votes:vs.length+"/"+live.votes.length,fp:live.fpT});
+  resetAttempt();
 }
+function readyForChordRelease(){
+  return task?.kind==="chord" && started && !busy && live.armed && !live.hook &&
+    performance.now()>=live.muteUntil && !midiPort && live.present.length && (!live.present.every(Boolean)||live.extra?.length);
+}
+
 
 // Each right note nudges its saved pitch toward what was just heard, so the profile follows your piano.
 function learn(m, vs) {
@@ -771,7 +885,7 @@ async function recordProfile() {
       shown = [makeNote(d, 480, st(), "quarter")]; resetResult(); setHeard(midiName(m)); setChip("", `Recording ${d - lo + 1} of ${total}`);
       await showNote(shown[0]);
       bannerActions(`Teaching the app your piano: play ${midiName(m)} once and let it ring.`, [["Skip note", () => recCtl && recCtl.skip()], ["Stop", () => { recording = false; recCtl && recCtl.skip(); }]]);
-      await waitQuiet(1500);
+      await waitQuiet(1500); if (!recording) break;
       const r = await recordNote(m);
       if (r) { PROF[m] = r; saveProf(); done++; sfx.right(); await celebrate(shown[0]); await pullStem(shown[0]); }
       else if (recording) { skipped.push(midiName(m)); sfx.wrong(); await shake(shown[0], INK); }
@@ -814,6 +928,7 @@ async function calibrate() {
 
 /* ---------- reference tone (dev) ---------- */
 function playTone(midis) {
+  if (an) mute(1750);
   const a = ac(); a.resume(); const t = a.currentTime;
   midis.forEach(m => { const o = a.createOscillator(), g = a.createGain(); o.type = "triangle"; o.frequency.value = hzOf(m);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.3 / midis.length, t + .02); g.gain.exponentialRampToValueAtTime(.001, t + 1.6);
@@ -831,12 +946,8 @@ const FIELDS = [
   { k: "voteN", label: "votes window", type: "range", min: 3, max: 30, step: 1 },
   { k: "voteK", label: "votes needed", type: "range", min: 2, max: 30, step: 1 },
   { k: "onsetX", label: "new-key jump ×", type: "range", min: 1.1, max: 4, step: .1 },
-  { k: "skip", label: "skip attack frames", type: "range", min: 0, max: 10, step: 1 },
-  { k: "assist", label: "target check", type: "check" },
-  { k: "assistMin", label: "target check min", type: "range", min: .5, max: .99, step: .01 },
-  { k: "useFp", label: "fingerprint match", type: "check" },
-  { k: "fpMin", label: "fingerprint min", type: "range", min: .05, max: .9, step: .01 },
-  { k: "fpMargin", label: "fingerprint margin ×", type: "range", min: 1, max: 4, step: .05 },
+  { k: "skip", label: "skip 12 ms hops", type: "range", min: 0, max: 10, step: 1 },
+
   { k: "learn", label: "learn from right notes", type: "check" },
   { k: "tol", label: "cents allowed", type: "range", min: 5, max: 50, step: 1 },
   { k: "minHz", label: "min Hz", type: "range", min: 40, max: 200, step: 1 },
@@ -851,7 +962,7 @@ const FIELDS = [
   { k: "chordMs", label: "give up after ms", type: "range", min: 500, max: 5000, step: 100 },
   ["Look and sound"],
   { k: "type", label: "note type", type: "select", options: ["quarter", "half", "whole", "eighth", "sixteenth", "random"] },
-  { k: "sound", label: "sounds", type: "check" },
+  { k: "sound", label: "intro / MIDI sounds", type: "check" },
   { k: "vol", label: "volume", type: "range", min: 0, max: 2, step: .05 },
   { k: "ripple", label: "staff ripple", type: "check" },
   { k: "speed", label: "animation speed", type: "range", min: .25, max: 3, step: .05 },
@@ -874,7 +985,7 @@ function buildSettings() {
     else if (f.type === "check") { inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = !!cfg[f.k]; inp.style.justifySelf = "start"; }
     else { inp = document.createElement("input"); inp.type = f.type; if (f.type === "range") { inp.min = f.min; inp.max = f.max; inp.step = f.step; } inp.value = cfg[f.k]; }
     const show = () => val.textContent = f.type === "check" ? (cfg[f.k] ? "on" : "off") : f.type === "text" ? (isNaN(dia(cfg[f.k])) ? "bad" : "ok") : cfg[f.k];
-    inp.addEventListener("input", () => { cfg[f.k] = f.type === "check" ? inp.checked : f.type === "range" ? +inp.value : inp.value; saveCfg(); show(); });
+    inp.addEventListener("input", () => { cfg[f.k] = f.type === "check" ? inp.checked : f.type === "range" ? +inp.value : inp.value; cfg.voteK = Math.min(cfg.voteK, cfg.voteN); saveCfg(); show(); });
     row.appendChild(inp); row.appendChild(val); show(); box.appendChild(row);
   });
 }
@@ -890,7 +1001,7 @@ function devFrame() {
   $("dArmed").textContent = live.armed + (live.lastM !== null ? " (holding " + midiName(live.lastM) + ")" : "") + (performance.now() < live.muteUntil ? " muted" : "");
   $("dTarget").textContent = targetMidis().map(m => midiName(m) + " " + hzOf(m).toFixed(0) + "Hz" + (nsdf ? " fit " + fitAt(hzOf(m)).toFixed(2) : "")).join(", ") || "–";
   $("dBusy").textContent = busy;
-  $("dFp").textContent = live.fpT.toFixed(2) + " vs " + live.fpC.toFixed(2) + " (" + (live.fpN || 0) + " votes)";
+  $("dFp").textContent = live.fpT.toFixed(2) + " vs " + live.fpC.toFixed(2);
   $("dCbar").style.left = `calc(${50 + Math.max(-50, Math.min(50, live.m !== null ? live.cents : 0))}% - 1px)`;
   $("dChord").textContent = task && task.kind === "chord" ? "chord dB over floor: " + targetMidis().map((m, i) => midiName(m) + " " + (live.db[i] !== undefined ? live.db[i].toFixed(0) : "–")).join(" · ") + "  (floor " + live.floor.toFixed(0) + " dB)" : "";
   if (!an) return;
@@ -951,7 +1062,8 @@ async function reel(from, to) {
 let entering = false;
 async function enterPractice(fromY = 0) {
   if (entering || started) return; entering = true;
-  const micP = an ? Promise.resolve(null) : startMic().then(() => null, e => e);
+  $("micText").textContent=midiPort?"MIDI":"Listening";
+  const micP = midiPort || an ? Promise.resolve(null) : startMic().then(() => null, e => e);
   await reel(fromY, -H());
   $("title").hidden = true; $("practice").style.transform = "none"; started = true;
   const micErr = await micP;
@@ -961,11 +1073,11 @@ async function enterPractice(fromY = 0) {
   }
   try { if (navigator.wakeLock) await navigator.wakeLock.request("screen"); } catch (e) {}
   await lock(intro); entering = false;
-  if (!micErr && !Object.keys(PROF).length) bannerActions("Teach the app your piano for better accuracy (about a minute per clef).", [["Start", () => { banner(""); recordProfile(); }], ["Later", () => banner("")]]);
+  if (!midiPort && !micErr && !Object.keys(PROF).length) bannerActions("Teach the app your piano for better accuracy (about a minute per clef).", [["Start", () => { banner(""); recordProfile(); }], ["Later", () => banner("")]]);
 }
 async function leavePractice(fromY) {
   if (busy) { reelBack(fromY); return; }
-  started = false;
+  started = false; stopMic(); stopMidi();
   await reel(fromY - H(), 0);
   $("practice").hidden = true; $("title").style.transform = "none"; banner("");
   staffG.replaceChildren(); clefG.replaceChildren(); notesG.replaceChildren(); marksG.replaceChildren(); shown = []; marks = []; task = null;
@@ -985,7 +1097,51 @@ dragger($("practice"), e => started && !busy && !!e.target.closest("header"),
   dy => { $("title").hidden = false; setReel(Math.max(0, dy) - H()); },
   (dy, v) => { if (dy > H() * .22 || (v > .5 && dy > 30)) leavePractice(Math.max(0, dy)); else reelBack(Math.max(0, dy)); });
 $("start").onclick = () => enterPractice(0);
-$("mic").onclick = async () => { if (an) return; try { await startMic(); banner(""); } catch (e) { $("micText").textContent = "Mic off"; } };
+let midiPort=null, midiTimer=null;
+const held=new Set();
+function stopMidi(){
+  clearTimeout(midiTimer); held.clear();
+  if(midiPort){ midiPort.onmidimessage=null; midiPort.onstatechange=null; midiPort.close(); }
+  midiPort=null;
+}
+function midiEvent({data:[status,key,velocity]}){
+  const cmd=status&240;
+  if(cmd===128 || (cmd===144 && !velocity)){ held.delete(key); return; }
+  if(cmd!==144 || !started || !task || busy) return;
+  held.add(key);
+  if(task.kind!=="chord"){
+    judgeNote(key,{how:"MIDI",hz:NaN,cents:0,clar:NaN});
+    return;
+  }
+  clearTimeout(midiTimer);
+  const current=task, keys=[...held];
+  midiTimer=setTimeout(()=>{
+    if(!started || task!==current || busy || !midiPort) return;
+    const {ok,present,extra}=compareChord(keys);
+    judgeChord(ok,present,false,extra);
+  },110);
+}
+$("midi").onclick=async()=>{
+  if(entering || started) return;
+  const err=$("startErr"); err.hidden=true;
+  try {
+    if(!navigator.requestMIDIAccess) throw Error("MIDI unavailable here. Use microphone practice instead.");
+    const access=await navigator.requestMIDIAccess();
+    const port=[...access.inputs.values()].find(p=>p.state==="connected");
+    if(!port) throw Error("Connect a MIDI keyboard and try again.");
+    if(entering || started) return;
+    midiPort=port; port.onmidimessage=midiEvent;
+    port.onstatechange=()=>{
+      if(port.state==="disconnected"){
+        stopMidi(); $("micText").textContent="Mic off"; banner("Keyboard disconnected. Tap Mic off to use the microphone.");
+      }
+    };
+    $("micText").textContent="MIDI"; $("dMic").textContent="MIDI";
+    await enterPractice();
+  } catch(e){ err.textContent=e.message; err.hidden=false; }
+};
+
+$("mic").onclick = async () => { if (midiPort || an || busy) return; try { await startMic(); banner(""); } catch (e) { $("micText").textContent = "Mic off"; } };
 $("next").onclick = () => lock(nextTask);
 $("stage").onclick = () => lock(nextTask);
 document.querySelectorAll("[data-clef]").forEach(b => b.onclick = () => lock(async () => {
@@ -1012,7 +1168,7 @@ $("tWrong").onclick = () => { if (!task) return; if (task.kind === "chord") judg
 $("tNext").onclick = () => lock(nextTask);
 $("tReset").onclick = () => { S.right = S.wrong = 0; score(); };
 $("tIntro").onclick = () => lock(async () => { await outro(); await intro(); });
-$("tMic").onclick = async () => { stopMic(); try { await startMic(); banner(""); } catch (e) { $("dMic").textContent = "off: " + e.name; } };
+$("tMic").onclick = async () => { if (busy || midiPort) return; stopMic(); try { await startMic(); banner(""); } catch (e) { $("dMic").textContent = "off: " + e.name; } };
 $("tDefaults").onclick = () => { cfg = { ...DEF }; saveCfg(); buildSettings(); };
 $("tCopy").onclick = async () => { const ok = await copyText(csv()); $("tCopy").textContent = ok ? "Copied" : "Copy failed"; setTimeout(() => $("tCopy").textContent = "Copy CSV", 1200); };
 $("tClear").onclick = () => { LOG.length = 0; renderLog(); };
